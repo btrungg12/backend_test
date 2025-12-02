@@ -3,6 +3,7 @@ from django.utils.crypto import get_random_string
 from rest_framework import serializers
 from django.utils import timezone
 
+from datetime import datetime
 
 from .models import Poll, PollParticipant
 
@@ -159,3 +160,56 @@ class AcceptInvitationSerializer(serializers.Serializer):
         participant.save()
 
         return participant
+
+class AvailabilitySlotSerializer(serializers.Serializer):
+    start = serializers.DateTimeField()
+    end = serializers.DateTimeField()
+    your_available = serializers.BooleanField()
+    group_available_count = serializers.IntegerField()
+
+
+class PollAvailabilitySerializer(serializers.Serializer):
+    poll = serializers.SerializerMethodField()
+    participants = serializers.SerializerMethodField()
+    slots = AvailabilitySlotSerializer(many=True)
+    summary = serializers.SerializerMethodField()
+
+    def get_poll(self, obj):
+        poll = obj["poll"]
+        return {
+            "id": poll.id,
+            "title": poll.title,
+            "date_start": poll.date_start,
+            "date_end": poll.date_end,
+            "day_start_time": poll.day_start_time,
+            "day_end_time": poll.day_end_time,
+            "duration_minutes": poll.duration_minutes,
+            "min_required": poll.min_required,
+        }
+
+    def get_participants(self, obj):
+        participants = obj["participants"]
+        return [
+            {
+                "id": p.id,
+                "user_id": p.user_id,
+                "full_name": p.user.get_full_name() or p.user.username,
+                "status": p.status,
+                "has_responded": p.has_responded,
+            }
+            for p in participants
+        ]
+
+    def get_summary(self, obj):
+        participants = obj["participants"]
+        total = participants.count()
+        submitted = sum(1 for p in participants if p.has_responded)
+        return {
+            "responses_text": f"{submitted} / {total} submitted",
+            "submitted_count": submitted,
+            "total_participants": total,
+        }
+class SubmitAvailabilitySerializer(serializers.Serializer):
+    slots = serializers.ListField(
+        child=serializers.DictField(), allow_empty=True
+    )
