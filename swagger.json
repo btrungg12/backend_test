@@ -7,7 +7,7 @@
   },
   "servers": [
     {
-      "url": "http://localhost:5000",
+      "url": "https://main.d26c0dtqiqy9sq.amplifyapp.com/",
       "description": "Local server"
     }
   ],
