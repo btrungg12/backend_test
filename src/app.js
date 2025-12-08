@@ -1,5 +1,9 @@
 console.log("--> Bắt đầu chạy file app.js..."); 
 
+
+const swaggerUi = require('swagger-ui-express');
+const path = require('path');
+const swaggerDocument = require(path.join(__dirname, '..', 'swagger.json'));
 const express = require('express');
 const dotenv = require('dotenv');
 const cors = require('cors');
@@ -13,7 +17,6 @@ const pollRoutes = require('./routes/pollRoutes');
 const userRoutes = require('./routes/userRoutes');
 const notificationRoutes = require('./routes/notificationRoutes'); 
 
-
 dotenv.config();
 
 // Kết nối Database
@@ -22,27 +25,9 @@ startCronJobs();
 
 // --- 2. KHỞI TẠO APP (CHỈ 1 LẦN DUY NHẤT) ---
 const app = express();
-// Danh sách các domain được phép truy cập
-const allowedOrigins = [
-    'http://localhost:5173', // Local Frontend (Vite thường chạy cổng 5173/3000)
-    'http://localhost:3000', // Local Frontend (nếu dùng Create React App)
-    'https://uitask-app.vercel.app', // <-- DOMAIN CÔNG KHAI CỦA FE TRÊN VERCEL/AMPLIFY
-];
 
-app.use(cors({
-    origin: (origin, callback) => {
-        // Cho phép truy cập nếu origin nằm trong danh sách, hoặc nếu không có origin (ví dụ: Postman)
-        if (!origin || allowedOrigins.includes(origin)) {
-            callback(null, true);
-        } else {
-            callback(new Error('Not allowed by CORS'));
-        }
-    },
-    methods: ['GET', 'POST', 'PUT', 'DELETE'],
-    credentials: true // Quan trọng để cho phép gửi/nhận cookies (JWT, session)
-}));
-
-
+// Middleware
+app.use(cors());
 app.use(express.json());
 
 // --- 3. ĐĂNG KÝ ROUTES ---
@@ -62,5 +47,7 @@ const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
 });
+
+app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
 
 module.exports = app;
