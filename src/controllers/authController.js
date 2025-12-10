@@ -2,20 +2,16 @@ const User = require('../models/User');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 
-// Đăng ký
 exports.register = async (req, res) => {
   try {
     const { firstName, lastName, email, password } = req.body;
 
-    // 1. Kiểm tra email tồn tại chưa
     const existingUser = await User.findOne({ email });
     if (existingUser) return res.status(400).json({ message: 'Email already exists' });
 
-    // 2. Mã hóa mật khẩu
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(password, salt);
 
-    // 3. Tạo user mới
     const newUser = new User({ firstName, lastName, email, password: hashedPassword });
     await newUser.save();
 
@@ -25,7 +21,6 @@ exports.register = async (req, res) => {
   }
 };
 
-// Đăng nhập
 exports.login = async (req, res) => {
   try {
     const { email, password } = req.body;
@@ -38,7 +33,6 @@ exports.login = async (req, res) => {
     const isMatch = await bcrypt.compare(password, user.password);
     if (!isMatch) return res.status(400).json({ message: 'Invalid credentials' });
 
-    // 3. Tạo Token (Vé thông hành)
     const token = jwt.sign({ id: user._id }, 'SECRET_KEY_123', { expiresIn: '1d' });
 
     res.json({
