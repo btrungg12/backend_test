@@ -1,0 +1,114 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(uuid())
+  firstName String
+  lastName  String
+  email     String   @unique
+  password  String
+  avatar    String   @default("")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Quan hệ
+  tasks         Task[]
+  polls         Poll[]         @relation("Host")
+  sentNotifs    Notification[] @relation("Sender")
+  receivedNotifs Notification[] @relation("Recipient") // Sửa chính tả recieved -> received
+}
+
+model Poll {
+  id           String   @id @default(uuid())
+  title        String
+  description  String?
+  timezone     String   @default("GMT+7")
+  startDate    DateTime
+  endDate      DateTime
+  timeWindow   String   @default("09:00-17:00")
+  status       String   @default("Open") // Open, Closed
+  finalTime    String?  
+
+  hostId       String
+  host         User     @relation("Host", fields: [hostId], references: [id], onDelete: Cascade)
+
+  // QUAN HỆ CHUẨN:
+  participants PollParticipant[]
+  votes        Vote[]
+
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model PollParticipant {
+  id        String   @id @default(uuid())
+  name      String   
+  
+  pollId    String
+  poll      Poll     @relation(fields: [pollId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  
+  // Ràng buộc: Một tên không xuất hiện 2 lần trong cùng 1 poll (Optional nhưng nên có)
+  @@unique([pollId, name])
+}
+
+model Vote {
+  id          String   @id @default(uuid())
+  
+  voterName   String   
+  
+  // Lưu mảng các khung giờ chọn: ["Mon-09:00", "Mon-10:00"]
+  slots       String[] 
+
+  pollId      String
+  poll        Poll     @relation(fields: [pollId], references: [id], onDelete: Cascade)
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Ràng buộc: Một người chỉ có 1 phiếu vote trong 1 poll
+  @@unique([pollId, voterName])
+}
+
+model Task {
+  id            String    @id @default(uuid())
+  title         String
+  deadline      DateTime?
+  description   String?
+  scheduledDate DateTime? 
+  domainId      String    @default("study")
+  priority      String    @default("Normal")
+  status        String    @default("To Do")
+  color         String    @default("#6366F1")
+  domainLabel   String?
+  
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  type      String   @default("system") 
+  title     String
+  message   String?
+  link      String?
+  isRead    Boolean  @default(false)
+  
+  recipientId String
+  recipient   User     @relation("Recipient", fields: [recipientId], references: [id], onDelete: Cascade)
+
+  senderId    String?
+  sender      User?    @relation("Sender", fields: [senderId], references: [id])
+
+  createdAt   DateTime @default(now())
+}

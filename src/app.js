@@ -3,7 +3,10 @@ console.log("--> Bắt đầu chạy file app.js...");
 const express = require('express');
 const dotenv = require('dotenv');
 const cors = require('cors');
-const connectDB = require('./config/db');
+
+// --- SỬA DÒNG NÀY (Thêm dấu ngoặc nhọn { }) ---
+const { connectDB } = require('./config/db'); 
+
 const startCronJobs = require('./utils/cronJob');
 
 // --- 1. IMPORT ROUTES ---

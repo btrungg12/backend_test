@@ -30,3 +30,8 @@ dist/
 *.njsproj
 *.sln
 *.sw?
+
+/src/generated/prisma
+
+# --- BỔ SUNG CHO VERCEL (Thêm đoạn này vào cuối) ---
+.vercel

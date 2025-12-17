@@ -1,211 +1,279 @@
-const Poll = require('../models/Poll');
-const Notification = require('../models/Notification'); 
-const User = require('../models/User'); // Cần import User để tìm người nhận
+const { prisma } = require('../config/db');
 
-// 1. Lấy danh sách Poll
+// ============================================================
+// 🛠️ HÀM HELPER: BIẾN ĐỔI DỮ LIỆU (QUAN TRỌNG NHẤT)
+// Giúp Frontend cũ (JSON phẳng) chạy được trên Database mới (3 bảng)
+// ============================================================
+const formatPollResponse = (poll) => {
+    if (!poll) return null;
+
+    // 1. Map Participants: Từ mảng Object [{name: "A"}, {name: "B"}] -> Mảng String ["A", "B"]
+    const participantNames = poll.participants ? poll.participants.map(p => p.name) : [];
+    
+    // 2. Map Votes: Từ trường 'voterName' (DB mới) sang 'voter' (Frontend cũ)
+    const formattedVotes = poll.votes ? poll.votes.map(v => ({
+        voter: v.voterName, // Frontend cũ dùng key 'voter'
+        slots: v.slots
+    })) : [];
+
+    const totalParticipants = participantNames.length + 1; // +1 cho Host
+    const votedCount = formattedVotes.length;
+
+    return {
+        ...poll,
+        _id: poll.id, // Frontend dùng _id (MongoDB style), ta map id của Postgres sang
+        participants: participantNames, // Trả về mảng string như cũ
+        votes: formattedVotes,          // Trả về cấu trúc vote cũ
+        responses: `${votedCount} / ${totalParticipants} submitted`
+    };
+};
+
+// ============================================================
+// 🎮 CÁC HÀM XỬ LÝ CHÍNH
+// ============================================================
+
+// 1. LẤY DANH SÁCH POLL
 exports.getPolls = async (req, res) => {
   try {
     const myName = `${req.user.firstName} ${req.user.lastName}`;
-    const polls = await Poll.find({
-        $or: [
-            { user: req.user._id },       
-            { participants: myName }      
-        ]
-    }).sort({ createdAt: -1 });
     
-    const pollsWithStats = polls.map(poll => {
-        const totalInvited = poll.participants ? poll.participants.length : 0;
-        const totalParticipants = totalInvited + 1; 
-        const votedCount = poll.votes ? poll.votes.length : 0;
-        const pollObj = poll.toObject();
-        pollObj.responses = `${votedCount} / ${totalParticipants} submitted`;
-        return pollObj;
+    const polls = await prisma.poll.findMany({
+        where: {
+            OR: [
+                { hostId: req.user.id }, // Của mình tạo
+                // Hoặc mình có tên trong danh sách tham gia (tìm trong bảng con)
+                { participants: { some: { name: myName } } }
+            ]
+        },
+        // BẮT BUỘC: Phải include (join) 2 bảng con để lấy dữ liệu
+        include: { participants: true, votes: true }, 
+        orderBy: { createdAt: 'desc' }
     });
-
-    res.json(pollsWithStats);
+    
+    // Map toàn bộ danh sách trước khi trả về
+    res.json(polls.map(formatPollResponse));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
 
-// 2. Tạo Poll mới (CÓ TẠO THÔNG BÁO MỜI HỌP)
+// 2. TẠO POLL MỚI
 exports.createPoll = async (req, res) => {
   try {
-    // Nhận thêm invitedIds từ frontend
-    const { title, description, timezone, startDate, endDate, timeWindow, participants, host, invitedIds } = req.body;
+    const { title, description, timezone, startDate, endDate, timeWindow, participants, invitedIds } = req.body;
     
     if (!startDate || !endDate) return res.status(400).json({ message: 'Start/End date required.' });
 
-    const total = (participants ? participants.length : 0) + 1;
-    
-    const newPoll = new Poll({
-        title, description, timezone, startDate, endDate, timeWindow, 
-        status: 'Open', votes: [], responses: `0 / ${total} submitted`,
-        host, participants, user: req.user._id 
-    });
-    const savedPoll = await newPoll.save();
+    // Chuyển mảng string ["Tung", "Lam"] thành cấu trúc Prisma [{name: "Tung"}, ...]
+    const participantsData = participants 
+        ? participants.map(name => ({ name })) 
+        : [];
 
-    // --- LOGIC TẠO THÔNG BÁO MỜI (INVITE) ---
+    const hostName = `${req.user.firstName} ${req.user.lastName}`;
+
+    const newPoll = await prisma.poll.create({
+        data: {
+            title, description, timezone, startDate, endDate, timeWindow,
+            status: 'Open',
+            hostId: req.user.id,
+            // Prisma tự động insert vào bảng PollParticipant
+            participants: { create: participantsData }
+            // Votes lúc tạo mặc định là rỗng, không cần thêm
+        },
+        include: { participants: true, votes: true }
+    });
+
+    // --- LOGIC THÔNG BÁO (GIỮ NGUYÊN) ---
     if (invitedIds && invitedIds.length > 0) {
-        const notifications = invitedIds.map(userId => ({
-            recipient: userId, // Gửi cho từng người được tag
-            sender: req.user._id,
+        const notifs = invitedIds.map(uid => ({
+            recipientId: uid,
+            senderId: req.user.id,
             type: 'invite',
             title: 'New Poll Invitation',
-            message: `${host} has invited you to vote on "${title}".`,
-            link: `/dashboard/groups/${savedPoll._id}`, // Link bấm vào là tới trang Vote
+            message: `${hostName} invited you to vote on "${title}".`,
+            link: `/dashboard/groups/${newPoll.id}`,
             isRead: false
         }));
-        
-        await Notification.insertMany(notifications);
+        await prisma.notification.createMany({ data: notifs });
     }
-    // ----------------------------------------
 
-    res.status(201).json(savedPoll);
+    res.status(201).json(formatPollResponse(newPoll));
   } catch (error) { 
     console.error("Lỗi tạo poll:", error);
     res.status(400).json({ message: error.message }); 
   }
 };
 
-// 3. Xóa Poll
+// 3. XÓA POLL
 exports.deletePoll = async (req, res) => {
-  try {
-    const poll = await Poll.findById(req.params.id);
-    if (!poll) return res.status(404).json({ message: 'Poll not found' });
-    if (poll.user.toString() !== req.user._id.toString()) return res.status(401).json({ message: 'Not authorized' });
-    await Poll.findByIdAndDelete(req.params.id);
-    res.json({ message: 'Poll deleted' });
-  } catch (error) { res.status(500).json({ message: error.message }); }
+    try {
+      const { id } = req.params;
+      const poll = await prisma.poll.findUnique({ where: { id } });
+      
+      if (!poll) return res.status(404).json({ message: 'Poll not found' });
+      // Kiểm tra quyền chủ sở hữu
+      if (poll.hostId !== req.user.id) return res.status(401).json({ message: 'Not authorized' });
+  
+      // Nhờ cascade trong schema, xóa Poll là tự xóa hết Vote và Participant kèm theo
+      await prisma.poll.delete({ where: { id } });
+      res.json({ message: 'Poll deleted' });
+    } catch (error) { res.status(500).json({ message: error.message }); }
 };
 
-// 4. Lấy chi tiết
+// 4. LẤY CHI TIẾT 1 POLL
 exports.getPollById = async (req, res) => {
   try {
-    const poll = await Poll.findById(req.params.id);
+    const poll = await prisma.poll.findUnique({
+        where: { id: req.params.id },
+        include: { participants: true, votes: true }
+    });
+    
     if (!poll) return res.status(404).json({ message: 'Poll not found' });
-    res.json(poll);
+    res.json(formatPollResponse(poll));
   } catch (error) { res.status(500).json({ message: error.message }); }
 };
 
-// 5. Submit Vote (BẮT BUỘC ĐĂNG NHẬP)
+// 5. VOTE (XỬ LÝ LOGIC BẢNG VOTE RIÊNG - KHÁC HOÀN TOÀN CŨ)
 exports.submitVote = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { voter, slots } = req.body;
+    try {
+        const { id } = req.params;
+        const { voter, slots } = req.body; // Frontend gửi: voter, slots
 
-    const poll = await Poll.findById(id);
-    if (!poll) return res.status(404).json({ message: 'Poll not found' });
-    if (poll.status === 'Closed') return res.status(403).json({ message: 'Closed.' });
+        const poll = await prisma.poll.findUnique({ where: { id } });
+        if (!poll) return res.status(404).json({ message: 'Poll not found' });
+        if (poll.status === 'Closed') return res.status(403).json({ message: 'Closed.' });
 
-    // Update vote
-    const existingVoteIndex = poll.votes.findIndex(v => v.voter === voter);
-    if (existingVoteIndex !== -1) {
-        poll.votes[existingVoteIndex].slots = slots; 
-    } else {
-        poll.votes.push({ voter, slots }); 
-    }
-
-    const total = (poll.participants ? poll.participants.length : 0) + 1;
-    poll.responses = `${poll.votes.length} / ${total} submitted`;
-    
-    await poll.save();
-
-    // --- TẠO THÔNG BÁO (Giờ đã an toàn vì có req.user) ---
-    // Nếu người vote KHÔNG PHẢI là chủ poll
-    if (poll.user.toString() !== req.user._id.toString()) {
-        await Notification.create({
-            recipient: poll.user, 
-            sender: req.user._id, // Lấy ID người đang đăng nhập
-            type: 'system',       
-            title: 'New Vote Received',
-            message: `${voter} just voted on your poll "${poll.title}".`,
-            link: `/dashboard/groups/${poll._id}`,
-            isRead: false
+        // Dùng UPSERT: Nếu ông này vote rồi thì update slots, chưa thì tạo mới
+        // Đây là điểm mạnh của thiết kế tách bảng!
+        await prisma.vote.upsert({
+            where: {
+                pollId_voterName: { // Dựa trên cái @@unique([pollId, voterName]) trong schema
+                    pollId: id,
+                    voterName: voter
+                }
+            },
+            update: { slots: slots },
+            create: {
+                pollId: id,
+                voterName: voter,
+                slots: slots
+            }
         });
-    }
-    // -----------------------------------------------------
 
-    res.json(poll);
-  } catch (error) { 
-      console.error("Submit Vote Error:", error);
-      res.status(500).json({ message: error.message }); 
-  }
+        // Lấy lại data mới nhất để trả về Frontend cập nhật UI
+        const updatedPoll = await prisma.poll.findUnique({
+            where: { id },
+            include: { participants: true, votes: true }
+        });
+
+        // Thông báo
+        if (poll.hostId !== req.user.id) {
+            await prisma.notification.create({
+                data: {
+                    recipientId: poll.hostId,
+                    senderId: req.user.id,
+                    type: 'system',
+                    title: 'New Vote',
+                    message: `${voter} just voted on "${poll.title}".`,
+                    link: `/dashboard/groups/${poll.id}`
+                }
+            });
+        }
+
+        res.json(formatPollResponse(updatedPoll));
+    } catch (error) { 
+        console.error("Vote Error:", error);
+        res.status(500).json({ message: error.message }); 
+    }
 };
-   
-// 6. Join Poll
+
+// 6. THAM GIA (JOIN)
 exports.joinPoll = async (req, res) => {
     try {
         const { id } = req.params;
         const { name } = req.body; 
-        const poll = await Poll.findById(id);
-        if (!poll) return res.status(404).json({ message: 'Poll not found' });
-        if (!poll.participants.includes(name)) {
-            poll.participants.push(name);
-            const total = poll.participants.length + 1; 
-            poll.responses = `${poll.votes.length} / ${total} submitted`;
-            await poll.save();
+
+        // Kiểm tra xem đã có trong bảng Participant chưa
+        const existing = await prisma.pollParticipant.findFirst({
+            where: { pollId: id, name: name }
+        });
+
+        if (!existing) {
+            // Insert vào bảng PollParticipant
+            await prisma.pollParticipant.create({
+                data: { pollId: id, name: name }
+            });
         }
-        res.json(poll);
+        
+        const updatedPoll = await prisma.poll.findUnique({ 
+            where: { id },
+            include: { participants: true, votes: true }
+        });
+        
+        res.json(formatPollResponse(updatedPoll));
     } catch (error) { res.status(500).json({ message: error.message }); }
 };
 
-// 7. Chốt lịch (Finalize Poll) - ĐÃ SỬA ĐỂ TÌM NGƯỜI NHẬN
+// 7. CHỐT LỊCH (FINALIZE)
 exports.finalizePoll = async (req, res) => {
     try {
         const { id } = req.params;
-        const { finalTime } = req.body; 
-        
-        const poll = await Poll.findById(id);
+        const { finalTime } = req.body;
+
+        const poll = await prisma.poll.findUnique({ 
+            where: { id }, 
+            include: { participants: true } // Lấy participants để gửi notif
+        });
+
         if (!poll) return res.status(404).json({ message: 'Poll not found' });
-        if (poll.user.toString() !== req.user._id.toString()) return res.status(401).json({ message: 'Not authorized' });
+        if (poll.hostId !== req.user.id) return res.status(401).json({ message: 'Not authorized' });
 
-        poll.finalTime = finalTime;
-        poll.status = 'Closed'; 
-        await poll.save();
+        await prisma.poll.update({
+            where: { id },
+            data: { finalTime, status: 'Closed' }
+        });
 
-        // --- LOGIC TẠO THÔNG BÁO CHỐT LỊCH ---
-        
-        // 1. Gửi cho Host (Chắc chắn có ID)
-        const notifications = [{
-            recipient: req.user._id,
+        const notificationsData = [{
+            recipientId: req.user.id,
             type: 'finalize',
             title: 'Schedule Finalized!',
             message: `You finalized "${poll.title}" at ${finalTime}.`,
-            link: `/dashboard/groups/${poll._id}`
+            link: `/dashboard/groups/${poll.id}`
         }];
 
-        // 2. Cố gắng tìm ID của những người tham gia (dựa trên tên)
-        // Vì DB hiện tại chỉ lưu tên, ta phải tìm ngược lại User có tên đó
-        if (poll.participants && poll.participants.length > 0) {
-            // Tách tên thành firstName, lastName để tìm (Tương đối)
-            // Cách tốt nhất: Sau này nên lưu participantIds vào Poll Model
-            
-            // Tìm tất cả user có tên nằm trong danh sách participants
-            // Lưu ý: Logic này giả định tên là "FirstName LastName"
-            // Đây là giải pháp tạm thời, tốt nhất nên update schema Poll để lưu ID
-            const users = await User.find({}); 
-            
-            const matchedUsers = users.filter(u => {
+        // Logic cũ: tìm user ID từ tên trong bảng Participant (Vẫn giữ logic này vì bạn yêu cầu)
+        if (poll.participants.length > 0) {
+            const allUsers = await prisma.user.findMany();
+            // Lấy danh sách tên từ bảng con
+            const participantNames = poll.participants.map(p => p.name); 
+
+            const matchedUsers = allUsers.filter(u => {
                 const fullName = `${u.firstName} ${u.lastName}`;
-                return poll.participants.includes(fullName);
+                return participantNames.includes(fullName);
             });
 
             matchedUsers.forEach(u => {
-                notifications.push({
-                    recipient: u._id,
+                notificationsData.push({
+                    recipientId: u.id,
                     type: 'finalize',
                     title: 'Schedule Finalized!',
                     message: `Host has finalized "${poll.title}" at ${finalTime}.`,
-                    link: `/dashboard/groups/${poll._id}`
+                    link: `/dashboard/groups/${poll.id}`
                 });
             });
         }
 
-        await Notification.insertMany(notifications);
-        // ---------------------------------------
+        if(notificationsData.length > 0) {
+            await prisma.notification.createMany({ data: notificationsData });
+        }
 
-        res.json(poll); 
+        // Trả về kết quả
+        const finalPoll = await prisma.poll.findUnique({
+            where: { id },
+            include: { participants: true, votes: true }
+        });
+        
+        res.json(formatPollResponse(finalPoll)); 
     } catch (error) {
         console.error("Finalize Error:", error);
         res.status(500).json({ message: error.message });

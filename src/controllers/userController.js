@@ -1,9 +1,4 @@
-const User = require('../models/User');
-
-// Hàm an toàn để thoát các ký tự đặc biệt trong Regex
-function escapeRegex(text) {
-    return text.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, "\\$&");
-}
+const { prisma } = require('../config/db');
 
 exports.searchUsers = async (req, res) => {
   try {
@@ -16,23 +11,37 @@ exports.searchUsers = async (req, res) => {
     if (!q) return res.json([]);
 
     q = q.trim(); // Xóa khoảng trắng thừa
-    const regex = new RegExp(escapeRegex(q), 'gi'); // 'g' là global, 'i' là case-insensitive
 
-    // 2. Tìm kiếm (Bỏ bớt logic phức tạp để test trước)
-    const users = await User.find({
-      $or: [
-        { firstName: { $regex: regex } },
-        { lastName: { $regex: regex } },
-        { email: { $regex: regex } }
-      ]
-    })
-    .limit(10)
-    .select('firstName lastName email avatar');
+    // 2. Tìm kiếm bằng Prisma
+    // Thay vì dùng Regex phức tạp, Prisma có 'contains' với 'mode: insensitive' (không phân biệt hoa thường)
+    const users = await prisma.user.findMany({
+      where: {
+        OR: [
+          { firstName: { contains: q, mode: 'insensitive' } },
+          { lastName:  { contains: q, mode: 'insensitive' } },
+          { email:     { contains: q, mode: 'insensitive' } }
+        ]
+      },
+      take: 10, // Thay cho limit(10)
+      select: { 
+          id: true, 
+          firstName: true, 
+          lastName: true, 
+          email: true, 
+          avatar: true 
+      }
+    });
 
     // DEBUG: In ra số lượng tìm thấy
     console.log(`Found ${users.length} users`); 
 
-    res.json(users);
+    // 3. Map _id để Frontend cũ không bị lỗi
+    const mappedUsers = users.map(u => ({
+        ...u,
+        _id: u.id
+    }));
+
+    res.json(mappedUsers);
     
   } catch (error) {
     console.error("Search Error:", error);
